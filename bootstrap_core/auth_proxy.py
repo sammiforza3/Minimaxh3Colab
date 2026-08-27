@@ -23,7 +23,9 @@ def login_page(error=""):
 
 async def login(request):
     data=await request.post(); username=str(data.get("username","")); password=str(data.get("password",""))
-    if not (hmac.compare_digest(username,os.environ["COMFY_AUTH_USERNAME"]) and hmac.compare_digest(password,os.environ["COMFY_AUTH_PASSWORD"])): return login_page("Invalid username or password")
+    if not (hmac.compare_digest(username,os.environ["COMFY_AUTH_USERNAME"]) and hmac.compare_digest(password,os.environ["COMFY_AUTH_PASSWORD"])):
+        print("[AUTH] Failed login",flush=True); return login_page("Invalid username or password")
+    print("[AUTH] Successful login; secure session cookie issued",flush=True)
     response=web.HTTPFound("/"); response.set_cookie("comfy_session",os.environ["COMFY_AUTH_SESSION_TOKEN"],httponly=True,secure=True,samesite="Lax",path="/"); return response
 
 async def pump(source,target):
@@ -35,20 +37,26 @@ async def pump(source,target):
         elif message.type in {WSMsgType.CLOSE,WSMsgType.CLOSED,WSMsgType.ERROR}: break
 
 async def proxy(request):
-    if not authorized(request): return login_page()
+    if not authorized(request):
+        print(f"[PROXY] UNAUTHORIZED {request.method} {request.path}",flush=True); return login_page()
     upstream=f"http://127.0.0.1:{os.environ.get('COMFY_UPSTREAM_PORT','8188')}{request.rel_url}"
     headers={k:v for k,v in request.headers.items() if k.lower() not in HOP|{"host","authorization","content-length"}}
     timeout=ClientTimeout(total=None,sock_connect=30,sock_read=None)
-    async with ClientSession(timeout=timeout) as session:
+    # Preserve compressed response bytes exactly. With auto_decompress=True,
+    # aiohttp expands gzip/br but leaves Content-Encoding in response.headers,
+    # which makes browsers reject ComfyUI's JS/CSS payloads.
+    async with ClientSession(timeout=timeout,auto_decompress=False) as session:
         if request.headers.get("Upgrade","").lower()=="websocket":
+            print(f"[PROXY] WEBSOCKET {request.path_qs}",flush=True)
             downstream=web.WebSocketResponse(heartbeat=30); await downstream.prepare(request)
             async with session.ws_connect(upstream,headers=headers,heartbeat=30,max_msg_size=0) as upstream_ws:
                 tasks=[asyncio.create_task(pump(downstream,upstream_ws)),asyncio.create_task(pump(upstream_ws,downstream))]
                 done,pending=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                 for task in pending: task.cancel()
-            await downstream.close(); return downstream
+            await downstream.close(); print(f"[PROXY] WEBSOCKET CLOSED {request.path}",flush=True); return downstream
         body=await request.read()
         async with session.request(request.method,upstream,headers=headers,data=body,allow_redirects=False) as response:
+            print(f"[PROXY] {request.method} {request.path_qs} -> {response.status}",flush=True)
             response_headers={k:v for k,v in response.headers.items() if k.lower() not in HOP|{"content-length"}}
             downstream=web.StreamResponse(status=response.status,reason=response.reason,headers=response_headers); await downstream.prepare(request)
             async for chunk in response.content.iter_chunked(1024*1024): await downstream.write(chunk)
