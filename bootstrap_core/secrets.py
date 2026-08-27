@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 from .errors import AuthenticationError
 
 KEYS={"HF_TOKEN","HUGGINGFACE_TOKEN"}
@@ -17,3 +18,8 @@ def discover_secret(workflow_dir: Path, persistent_dir: Path, manual: Path|None=
         if p and Path(p).is_file(): return Path(p)
     return None
 def redact(text: str, token: str|None): return text.replace(token,"[REDACTED]") if token else text
+def token_from_environment():
+    token=(os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_TOKEN") or "").strip()
+    if not token: return None
+    if not token.startswith("hf_"): raise AuthenticationError("Environment Hugging Face token has an invalid format")
+    return token

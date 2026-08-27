@@ -1,4 +1,4 @@
-"""Generate the intentionally thin Colab bootstrap notebook."""
+"""Generate the sequential, console-first Colab notebook."""
 import json
 from pathlib import Path
 from textwrap import dedent
@@ -8,13 +8,13 @@ def code(s): return {"cell_type":"code","execution_count":None,"metadata":{},"ou
 
 cells=[
 md('''
-# ComfyUI Workflow Bootstrapper
+# ComfyUI Workflow Bootstrapper — console-first Colab
 
-This thin notebook mounts optional persistent storage, clones the Git project, installs its dependencies and launches the same Gradio application used locally. Scanner, resolver, downloader and safety policy live in the imported project—not in notebook cells.
+This notebook deliberately does **not** run Gradio during setup. Each operation prints to the cell output and to `/content/workflow_bootstrap.log`. The flow is: choose mode → confirm workflow → safe test → production setup → start ComfyUI only when everything is ready.
 '''),
 code('''
 #@title 1 — Configuration
-PROJECT_GIT_URL = "https://github.com/YOUR_ACCOUNT/comfy-workflow-bootstrapper.git"
+PROJECT_GIT_URL = "https://github.com/sammiforza3/Minimaxh3Colab.git"
 PROJECT_GIT_REF = "main"
 PROJECT_DIR = "/content/comfy-workflow-bootstrapper"
 USE_GOOGLE_DRIVE = True
@@ -22,45 +22,172 @@ DRIVE_PROJECT_DIR = "/content/drive/MyDrive/ComfyUI-Colab"
 WORKFLOW_DIR = f"{DRIVE_PROJECT_DIR}/workflows" if USE_GOOGLE_DRIVE else f"{PROJECT_DIR}/workflows"
 PERSISTENT_DIR = DRIVE_PROJECT_DIR if USE_GOOGLE_DRIVE else "/content/bootstrap-persistent"
 RUNTIME_ROOT = "/content"
-GRADIO_SHARE = True
+COPY_BUNDLED_WORKFLOWS = True
+START_PUBLIC_TUNNEL = True
+LOG_FILE = "/content/workflow_bootstrap.log"
 '''),
 code('''
-#@title 2 — Mount Google Drive (optional)
+#@title 2 — Mount Drive and load Hugging Face authentication
 from pathlib import Path
+import os
 if USE_GOOGLE_DRIVE:
     from google.colab import drive
     drive.mount("/content/drive")
 for name in ["workflows","environments","resolver_overrides","outputs","test_reports"]:
     Path(PERSISTENT_DIR,name).mkdir(parents=True,exist_ok=True)
-print("Workflow folder:",WORKFLOW_DIR)
+try:
+    from google.colab import userdata
+    secure_token=userdata.get("HF_TOKEN")
+except Exception:
+    secure_token=None
+if secure_token:
+    os.environ["HF_TOKEN"]=secure_token
+    print("[AUTH] Hugging Face token loaded securely from Colab Secrets")
+else:
+    print("[AUTH] Colab Secret HF_TOKEN not configured; the application will check the Drive secret file")
+print("[PATH] Workflow folder:",WORKFLOW_DIR)
+print("[PATH] Persistent metadata:",PERSISTENT_DIR)
+print("[PATH] Runtime and models: /content (ephemeral)")
 '''),
 code('''
-#@title 3 — Clone or update the project idempotently
+#@title 3 — Clone/update application and seed bundled workflows
 import subprocess
 from pathlib import Path
 root=Path(PROJECT_DIR)
 if not (root/".git").exists():
-    if "YOUR_ACCOUNT" in PROJECT_GIT_URL: raise ValueError("Set PROJECT_GIT_URL to this repository before running Colab")
+    print("[GIT] Cloning",PROJECT_GIT_URL)
     subprocess.run(["git","clone","--filter=blob:none",PROJECT_GIT_URL,PROJECT_DIR],check=True)
+else: print("[GIT] Existing checkout found; updating")
 subprocess.run(["git","fetch","origin",PROJECT_GIT_REF,"--depth=1"],cwd=PROJECT_DIR,check=True)
 subprocess.run(["git","checkout","--detach","FETCH_HEAD"],cwd=PROJECT_DIR,check=True)
 commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=PROJECT_DIR,text=True).strip()
-print("Repository:",PROJECT_GIT_URL,"\\nRef:",PROJECT_GIT_REF,"\\nCommit:",commit)
+print("[GIT] Ref:",PROJECT_GIT_REF,"commit:",commit)
+if COPY_BUNDLED_WORKFLOWS:
+    import shutil
+    target=Path(WORKFLOW_DIR); target.mkdir(parents=True,exist_ok=True); copied=[]
+    for source in Path(PROJECT_DIR,"workflows").glob("*.json"):
+        destination=target/source.name
+        if not destination.exists(): shutil.copy2(source,destination); copied.append(destination.name)
+    print("[WORKFLOW] Bundled workflows copied:",copied or "none; already present")
 '''),
 code('''
-#@title 4 — Install project dependencies
+#@title 4 — Install application dependencies
 import subprocess,sys
-subprocess.run([sys.executable,"-m","pip","install","-q","-r",f"{PROJECT_DIR}/requirements.txt"],check=True)
-print("Project dependencies installed. PyTorch was not replaced.")
+print("[PIP] Installing project requirements")
+subprocess.run([sys.executable,"-m","pip","install","-r",f"{PROJECT_DIR}/requirements.txt"],check=True)
+print("[PIP] Complete. The existing Colab PyTorch installation was not replaced intentionally.")
 '''),
 code('''
-#@title 5 — Launch the shared Gradio application
+#@title 5 — Choose mode and confirm workflow
 import sys
+import importlib,inspect
+from pathlib import Path
 sys.path.insert(0,PROJECT_DIR)
-from app.gui import launch_app
-launch_app(workflow_dir=WORKFLOW_DIR,persistent_dir=PERSISTENT_DIR,runtime_root=RUNTIME_ROOT,share=GRADIO_SHARE,debug=True)
+# A Colab kernel keeps imported modules in memory even after git checkout. Force the
+# application package to be loaded again from the commit printed in cell 3.
+for module_name in list(sys.modules):
+    if module_name=="bootstrap_core" or module_name.startswith("bootstrap_core.") or module_name=="app" or module_name.startswith("app."):
+        del sys.modules[module_name]
+importlib.invalidate_caches()
+from bootstrap_core.config import Settings
+from bootstrap_core.service import BootstrapService
+production_signature=inspect.signature(BootstrapService.production)
+required_parameters={"progress","start_server"}
+missing_parameters=required_parameters-set(production_signature.parameters)
+print("[CODE] BootstrapService.production signature:",production_signature)
+if missing_parameters:
+    raise RuntimeError(
+        "The repository checkout is older than this notebook. Missing production API: "
+        + ", ".join(sorted(missing_parameters))
+        + ". Commit and push ALL project files, then restart the Colab runtime and rerun from cell 1."
+    )
+
+settings=Settings(Path(WORKFLOW_DIR),Path(PERSISTENT_DIR),Path(RUNTIME_ROOT),Path("/content/ComfyUI"),Path("/content/hf_cache"))
+service=BootstrapService(settings)
+valid_workflows,invalid_workflows=service.workflows()
+if invalid_workflows:
+    print("[WORKFLOW] Invalid JSON files excluded:")
+    for name,error in invalid_workflows: print("  -",name,":",error)
+if not valid_workflows: raise RuntimeError(f"No valid ComfyUI workflow found in {WORKFLOW_DIR}")
+print("\\nAvailable workflows:")
+for index,item in enumerate(valid_workflows,1): print(f"  {index}. {item.filename} ({item.node_count} nodes, {item.format})")
+mode=input("\\nChoose mode [TEST/PRODUCTION]: ").strip().upper()
+if mode not in {"TEST","PRODUCTION"}: raise ValueError("Mode must be TEST or PRODUCTION")
+choice=int(input(f"Choose workflow number [1-{len(valid_workflows)}]: "))
+if not 1<=choice<=len(valid_workflows): raise ValueError("Workflow selection out of range")
+selected_workflow=valid_workflows[choice-1]
+print("\\nCONFIRMATION")
+print("  mode:",mode)
+print("  workflow:",selected_workflow.path)
+print("  SHA-256:",selected_workflow.sha256)
+confirmation=input("Type CONFIRM to continue: ").strip()
+if confirmation!="CONFIRM": raise RuntimeError("Cancelled by user")
+print("[CONFIRMED]",mode,selected_workflow.filename)
+'''),
+code('''
+#@title 6 — Analyze and show the complete plan
+analysis=service.analyze(selected_workflow.path)
+plan=service.plan(analysis)
+print("WORKFLOW ANALYSIS\\n=================")
+print("Workflow:",analysis.workflow.filename)
+print("Nodes:",analysis.workflow.node_count)
+print("Resolved models:",len(analysis.models))
+for model in analysis.models:
+    print(f"  [{model.status.value}] {model.filename} | {model.repo}/{model.repo_path} | expected {model.size_bytes/1024**3:.2f} GB | destination {model.destination}")
+print("Custom nodes:",len(analysis.nodes))
+for node in analysis.nodes: print(f"  [{node.status.value}] {node.node_type} | {node.repo or 'UNRESOLVED'}")
+print("Unresolved requirements:",len(analysis.unresolved))
+for item in analysis.unresolved: print("  [UNRESOLVED]",item)
+print(f"Payload: {plan.payload_bytes/1024**3:.2f} GB")
+print(f"Free local disk: {plan.disk_free/1024**3:.2f} GB")
+print(f"Required with margin: {plan.required_bytes/1024**3:.2f} GB")
+print("Preflight:","PASS" if plan.preflight_pass else "STOP")
+'''),
+code('''
+#@title 7 — Mandatory safety test (native persistent console log)
+from datetime import datetime
+Path(LOG_FILE).write_text("",encoding="utf-8")
+def live_log(message):
+    line=f"{datetime.now().strftime('%H:%M:%S')} {message}"
+    print(line,flush=True)
+    with Path(LOG_FILE).open("a",encoding="utf-8") as handle: handle.write(line+"\\n")
+print("[LOG] Persistent setup log:",LOG_FILE)
+test_report,test_report_path=service.run_safe_tests(analysis,progress=live_log)
+print("\\nSAFE TEST RESULT\\n================")
+for name,passed in test_report["checks"].items(): print(f"[{'PASS' if passed else 'FAIL'}] {name}")
+print("Large H3 payload downloaded:",test_report["large_model_bytes_downloaded"],"bytes")
+print("Ready for production:",test_report["ready_for_production"])
+print("Report:",test_report_path)
+if not test_report["ready_for_production"]: raise RuntimeError("Safety test failed; production is blocked")
+'''),
+code('''
+#@title 8 — Production setup: install and download everything, but do NOT start ComfyUI yet
+production_result=None
+if mode=="TEST":
+    print("[TEST MODE] Safe validation complete. No large model weights were downloaded and ComfyUI will not be started.")
+else:
+    expensive=input(f"This will download approximately {plan.payload_bytes/1024**3:.1f} GB to /content. Type DOWNLOAD to proceed: ").strip()
+    if expensive!="DOWNLOAD": raise RuntimeError("Production download cancelled")
+    production_result=service.production(analysis,confirmed=True,progress=live_log,start_server=False)
+    print("\\n[SETUP COMPLETE] Models, custom nodes, workflow and lockfile are ready.")
+    print("ComfyUI has deliberately NOT been started yet. Run the final cell.")
+'''),
+code('''
+#@title 9 — Final step: start the real ComfyUI interface
+if mode!="PRODUCTION" or production_result is None: raise RuntimeError("Complete a PRODUCTION setup first")
+from bootstrap_core.comfy import start_comfy
+process=start_comfy(settings.comfy_dir,settings.comfy_port,True,settings.runtime_root/"logs"/"comfyui.log",live_log)
+public_url=f"http://127.0.0.1:{settings.comfy_port}"
+if START_PUBLIC_TUNNEL:
+    from bootstrap_core.tunnel import start_cloudflare
+    tunnel_process,public_url=start_cloudflare(settings.comfy_port,settings.runtime_root,live_log)
+print("\\nCOMFYUI READY\\n=============")
+print("Workflow registered:",production_result["registered_workflow"])
+print("Open:",public_url)
+print("Warning: anyone with the public tunnel URL may access this ComfyUI instance.")
 ''')]
+
 nb={"cells":cells,"metadata":{"accelerator":"GPU","colab":{"name":"Comfy Workflow Bootstrapper","provenance":[]},"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"},"language_info":{"name":"python","version":"3.x"}},"nbformat":4,"nbformat_minor":5}
 for name in ["Comfy_Workflow_Bootstrapper_Colab.ipynb","MiniMax_H3_ComfyUI_Workflow_Bootstrapper_Colab.ipynb"]:
     Path(name).write_text(json.dumps(nb,ensure_ascii=False,indent=1),encoding="utf-8")
-print("Generated thin Colab notebook with",len(cells),"cells")
+print("Generated sequential Colab notebook with",len(cells),"cells")
