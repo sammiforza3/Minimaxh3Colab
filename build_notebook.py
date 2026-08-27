@@ -23,7 +23,8 @@ WORKFLOW_DIR = f"{DRIVE_PROJECT_DIR}/workflows" if USE_GOOGLE_DRIVE else f"{PROJ
 PERSISTENT_DIR = DRIVE_PROJECT_DIR if USE_GOOGLE_DRIVE else "/content/bootstrap-persistent"
 RUNTIME_ROOT = "/content"
 COPY_BUNDLED_WORKFLOWS = True
-START_PUBLIC_TUNNEL = True
+START_PUBLIC_TUNNEL = False  # Keep False for private, Colab-authenticated access
+EMBED_COMFYUI_IN_NOTEBOOK = True
 LOG_FILE = "/content/workflow_bootstrap.log"
 '''),
 code('''
@@ -177,14 +178,24 @@ code('''
 if mode!="PRODUCTION" or production_result is None: raise RuntimeError("Complete a PRODUCTION setup first")
 from bootstrap_core.comfy import start_comfy
 process=start_comfy(settings.comfy_dir,settings.comfy_port,True,settings.runtime_root/"logs"/"comfyui.log",live_log)
-public_url=f"http://127.0.0.1:{settings.comfy_port}"
+public_url=None
 if START_PUBLIC_TUNNEL:
     from bootstrap_core.tunnel import start_cloudflare
     tunnel_process,public_url=start_cloudflare(settings.comfy_port,settings.runtime_root,live_log)
 print("\\nCOMFYUI READY\\n=============")
 print("Workflow registered:",production_result["registered_workflow"])
-print("Open:",public_url)
-print("Warning: anyone with the public tunnel URL may access this ComfyUI instance.")
+if START_PUBLIC_TUNNEL:
+    print("[SECURITY] PUBLIC Cloudflare tunnel enabled explicitly")
+    print("Open:",public_url)
+    print("Warning: anyone with this URL may access the instance.")
+    from IPython.display import HTML,IFrame,display
+    display(HTML(f"<div style='padding:14px 0'><a href='{public_url}' target='_blank' style='display:inline-block;padding:12px 20px;background:#dc2626;color:white;text-decoration:none;border-radius:8px;font-weight:700'>OPEN PUBLIC COMFYUI</a></div>"))
+    if EMBED_COMFYUI_IN_NOTEBOOK: display(IFrame(src=public_url,width="100%",height=900))
+else:
+    print("[SECURITY] PRIVATE mode: no Cloudflare/ngrok tunnel was created")
+    print("[SECURITY] Access is proxied by the authenticated Colab kernel session")
+    from google.colab import output
+    output.serve_kernel_port_as_iframe(settings.comfy_port,path="/",width="100%",height=900,cache_in_notebook=False)
 ''')]
 
 nb={"cells":cells,"metadata":{"accelerator":"GPU","colab":{"name":"Comfy Workflow Bootstrapper","provenance":[]},"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"},"language_info":{"name":"python","version":"3.x"}},"nbformat":4,"nbformat_minor":5}

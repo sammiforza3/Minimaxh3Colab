@@ -50,15 +50,32 @@ class ModelDownloader:
         if target.exists(): target.unlink()
         target.parent.mkdir(parents=True,exist_ok=True); self.cache_root.mkdir(parents=True,exist_ok=True)
         self._emit(f"[DOWNLOAD] Starting {filename} ({meta['size_bytes']/1024**3:.2f} GB)")
-        def cache_bytes():
-            return sum(p.stat().st_size for base in [self.cache_root,target.parent] if base.exists() for p in base.rglob("*") if p.is_file())
-        baseline=cache_bytes()
+        # hf_hub_download(local_dir=...) writes large partial files below
+        # <local_dir>/.cache/huggingface/download before the final rename. Xet may
+        # additionally stage chunks below HF_HOME. Observe all those locations.
+        staging_file=self.runtime_root/Path(repo_path)
+        local_hf_staging=self.runtime_root/".cache"/"huggingface"/"download"
+        def tree_bytes(base):
+            if not base.exists(): return 0
+            if base.is_file(): return base.stat().st_size
+            total=0
+            for p in base.rglob("*"):
+                try:
+                    if p.is_file(): total+=p.stat().st_size
+                except (FileNotFoundError,PermissionError): pass
+            return total
+        def observed_bytes(): return tree_bytes(staging_file)+tree_bytes(local_hf_staging)+tree_bytes(self.cache_root)
+        baseline=observed_bytes(); started=time.monotonic(); last_bytes=-1; unchanged_ticks=0
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future=pool.submit(hf_hub_download,repo_id=repo,filename=repo_path,local_dir=self.runtime_root,cache_dir=self.cache_root,token=self.token)
                 while not future.done():
-                    transferred=max(0,cache_bytes()-baseline); pct=min(99.9,100*transferred/meta["size_bytes"]) if meta["size_bytes"] else 0
-                    self._emit(f"[DOWNLOAD] {filename}: ~{transferred/1024**2:.0f} MB / {meta['size_bytes']/1024**2:.0f} MB ({pct:.1f}%)")
+                    transferred=max(0,observed_bytes()-baseline); pct=min(99.9,100*transferred/meta["size_bytes"]) if meta["size_bytes"] else 0
+                    unchanged_ticks = unchanged_ticks+1 if transferred==last_bytes else 0; last_bytes=transferred
+                    elapsed=int(time.monotonic()-started)
+                    self._emit(f"[DOWNLOAD] {filename}: ~{transferred/1024**2:.0f} MB / {meta['size_bytes']/1024**2:.0f} MB ({pct:.1f}%) | elapsed {elapsed}s")
+                    if transferred==0 and elapsed>=30 and unchanged_ticks%15==0:
+                        self._emit("[DOWNLOAD] No observable payload yet: Hugging Face/Xet is still negotiating, allocating, or staging outside the final path. The worker is alive.")
                     time.sleep(2)
                 downloaded=Path(future.result())
         except Exception as e:
