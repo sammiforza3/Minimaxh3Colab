@@ -37,10 +37,30 @@ def start_cloudflare(port: int, runtime_root: Path, progress=None):
 def _port_open(port):
     with socket.socket() as sock: return sock.connect_ex(("127.0.0.1",port))==0
 
-def start_password_protected_cloudflare(comfy_port: int, runtime_root: Path, username: str, password: str, progress=None, proxy_port=8190):
+def verify_public_comfy(url: str, username: str, password: str, progress=None, attempts=12):
+    """Prove that the authenticated public route reaches ComfyUI, not just the proxy."""
+    progress=progress or (lambda message:None); auth=(username,password); last_error=None
+    for attempt in range(attempts):
+        try:
+            root=requests.get(url+"/",auth=auth,timeout=20,headers={"Cache-Control":"no-cache"})
+            stats=requests.get(url+"/system_stats",auth=auth,timeout=20,headers={"Cache-Control":"no-cache"})
+            objects=requests.get(url+"/object_info",auth=auth,timeout=45,headers={"Cache-Control":"no-cache"})
+            if root.status_code!=200: raise BootstrapError(f"GUI root returned HTTP {root.status_code}")
+            if stats.status_code!=200: raise BootstrapError(f"ComfyUI /system_stats returned HTTP {stats.status_code}")
+            if objects.status_code!=200: raise BootstrapError(f"ComfyUI /object_info returned HTTP {objects.status_code}")
+            stats.json(); objects.json()
+            progress(f"[GUI CHECK] PASS: HTML, /system_stats and /object_info work through authenticated HTTPS ({len(objects.content)/1024**2:.1f} MB object metadata)")
+            return
+        except Exception as error:
+            last_error=f"{type(error).__name__}: {error}"
+            progress(f"[GUI CHECK] Attempt {attempt+1}/{attempts} failed: {last_error}")
+            if attempt+1<attempts: time.sleep(3)
+    raise BootstrapError(f"The tunnel is online but the ComfyUI GUI path failed validation: {last_error}")
+
+def start_password_protected_cloudflare(comfy_port: int, runtime_root: Path, username: str, password: str, progress=None, proxy_port=8190,initial_workflow=None):
     progress=progress or (lambda message:None); runtime_root=Path(runtime_root); log_path=runtime_root/"logs"/"auth_proxy.log"; log_path.parent.mkdir(parents=True,exist_ok=True)
     if not username or not password: raise BootstrapError("Proxy username/password cannot be empty")
-    env=os.environ.copy(); env.update(COMFY_AUTH_USERNAME=username,COMFY_AUTH_PASSWORD=password,COMFY_AUTH_SESSION_TOKEN=secrets.token_urlsafe(32),COMFY_UPSTREAM_PORT=str(comfy_port),COMFY_PROXY_PORT=str(proxy_port))
+    env=os.environ.copy(); env.update(COMFY_AUTH_USERNAME=username,COMFY_AUTH_PASSWORD=password,COMFY_AUTH_SESSION_TOKEN=secrets.token_urlsafe(32),COMFY_UPSTREAM_PORT=str(comfy_port),COMFY_PROXY_PORT=str(proxy_port),COMFY_INITIAL_WORKFLOW=str(initial_workflow or ""))
     proxy_script=Path(__file__).with_name("auth_proxy.py"); log=log_path.open("w",encoding="utf-8")
     proxy_process=subprocess.Popen([sys.executable,str(proxy_script)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
     progress(f"[AUTH PROXY] PID {proxy_process.pid}; listening only on 127.0.0.1:{proxy_port}")
@@ -55,6 +75,7 @@ def start_password_protected_cloudflare(comfy_port: int, runtime_root: Path, use
     progress("[AUTH PROXY] Ready; browser login creates one secure HttpOnly session cookie for HTTP and WebSocket traffic")
     tunnel_process,url=start_cloudflare(proxy_port,runtime_root,progress)
     progress("[SECURITY] Cloudflare points to the password proxy, never directly to ComfyUI")
+    verify_public_comfy(url,username,password,progress)
     return proxy_process,tunnel_process,url
 
 def start_ngrok_google_oauth(port: int, runtime_root: Path, allowed_email: str, authtoken: str|None=None, progress=None):

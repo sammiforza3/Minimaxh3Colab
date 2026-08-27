@@ -44,13 +44,17 @@ def test_real_cloudflare_login_assets_and_websocket(tmp_path):
     upstream_code=r'''
 import gzip,os
 from aiohttp import web
-async def root(r): return web.Response(text="<html><script src='/app.js'></script><body>COMFY GUI READY</body></html>",content_type="text/html")
-async def asset(r): return web.Response(body=gzip.compress(b"window.COMFY_LIVE=true"),headers={"Content-Encoding":"gzip","Content-Type":"application/javascript"})
+async def root(r): return web.Response(text="<html><body><div id='splash'>COMFY LOADING</div><script src='/app.js'></script></body></html>",content_type="text/html")
+async def asset(r):
+    js=b"(async()=>{let s=await fetch('/system_stats');if(!s.ok)throw Error('stats');let w=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');w.onopen=()=>w.send('browser');w.onmessage=e=>{if(e.data==='echo:browser')document.querySelector('#splash').textContent='COMFY GUI READY'}})()"
+    return web.Response(body=gzip.compress(js),headers={"Content-Encoding":"gzip","Content-Type":"application/javascript"})
+async def stats(r): return web.json_response({"system":{"os":"test"}})
+async def objects(r): return web.json_response({"TestNode":{"input":{}}})
 async def ws(r):
     out=web.WebSocketResponse(); await out.prepare(r)
     async for msg in out: await out.send_str("echo:"+msg.data)
     return out
-app=web.Application(); app.router.add_get('/',root); app.router.add_get('/app.js',asset); app.router.add_get('/ws',ws)
+app=web.Application(); app.router.add_get('/',root); app.router.add_get('/app.js',asset); app.router.add_get('/system_stats',stats); app.router.add_get('/object_info',objects); app.router.add_get('/ws',ws)
 web.run_app(app,host='127.0.0.1',port=int(os.environ['UPSTREAM_PORT']),print=None,access_log=None)
 '''
     env=os.environ.copy(); env["UPSTREAM_PORT"]=str(upstream_port)
@@ -87,9 +91,19 @@ web.run_app(app,host='127.0.0.1',port=int(os.environ['UPSTREAM_PORT']),print=Non
         assert login is not None and login.status_code==200, f"public URL never became reachable: {last_error}"
         assert "Private ComfyUI" in login.text
         signed=session.post(url+"/__auth_login",data={"username":"comfy","password":"live-secret"},timeout=30)
-        assert signed.status_code==200 and "COMFY GUI READY" in signed.text
-        asset=session.get(url+"/app.js",timeout=30); assert asset.status_code==200 and asset.content==b"window.COMFY_LIVE=true"
+        assert signed.status_code==200 and "COMFY LOADING" in signed.text
+        asset=session.get(url+"/app.js",timeout=30); assert asset.status_code==200 and b"WebSocket" in asset.content
         cookie="comfy_session="+session.cookies["comfy_session"]
         asyncio.run(websocket_check(url,cookie))
+        from playwright.sync_api import sync_playwright
+        browser_path=next((p for p in [r"C:\Program Files\Google\Chrome\Application\chrome.exe",r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"] if Path(p).is_file()),None)
+        assert browser_path,"Chrome or Edge is required for the rendered-GUI test"
+        with sync_playwright() as playwright:
+            browser=playwright.chromium.launch(executable_path=browser_path,headless=True)
+            page=browser.new_page(); page.goto(url,wait_until="domcontentloaded",timeout=60_000)
+            page.get_by_label("Username").fill("comfy"); page.get_by_label("Password").fill("live-secret"); page.get_by_role("button",name="SIGN IN").click()
+            page.get_by_text("COMFY GUI READY").wait_for(timeout=60_000)
+            assert page.locator("#splash").inner_text()=="COMFY GUI READY"
+            browser.close()
     finally:
         stop(cloudflare); stop(proxy); stop(upstream)

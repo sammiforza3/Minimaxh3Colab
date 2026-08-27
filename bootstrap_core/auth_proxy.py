@@ -1,5 +1,5 @@
 """Small Basic-Auth reverse proxy for ComfyUI HTTP and WebSocket traffic."""
-import asyncio,base64,hmac,html,os
+import asyncio,base64,hmac,html,json,os
 from aiohttp import ClientSession,ClientTimeout,WSMsgType,web
 
 HOP={"connection","keep-alive","proxy-authenticate","proxy-authorization","te","trailers","transfer-encoding","upgrade"}
@@ -39,8 +39,18 @@ async def pump(source,target):
 async def proxy(request):
     if not authorized(request):
         print(f"[PROXY] UNAUTHORIZED {request.method} {request.path}",flush=True); return login_page()
-    upstream=f"http://127.0.0.1:{os.environ.get('COMFY_UPSTREAM_PORT','8188')}{request.rel_url}"
+    upstream_port=os.environ.get('COMFY_UPSTREAM_PORT','8188'); upstream_origin=f"http://127.0.0.1:{upstream_port}"
+    upstream=f"{upstream_origin}{request.rel_url}"
     headers={k:v for k,v in request.headers.items() if k.lower() not in HOP|{"host","authorization","content-length"}}
+    # ComfyUI intentionally rejects browser requests when Origin/Host differ
+    # (DNS-rebinding protection). A reverse proxy must present its local origin
+    # upstream; otherwise the HTML loads but JS modules and WebSockets get 403.
+    for key in list(headers):
+        lower=key.lower()
+        if lower=="origin": headers[key]=upstream_origin
+        elif lower=="referer": headers[key]=upstream_origin+"/"
+    initial_workflow=os.environ.get("COMFY_INITIAL_WORKFLOW","").strip()
+    if request.path=="/" and initial_workflow: headers.pop("Accept-Encoding",None); headers.pop("accept-encoding",None)
     timeout=ClientTimeout(total=None,sock_connect=30,sock_read=None)
     # Preserve compressed response bytes exactly. With auto_decompress=True,
     # aiohttp expands gzip/br but leaves Content-Encoding in response.headers,
@@ -58,6 +68,19 @@ async def proxy(request):
         async with session.request(request.method,upstream,headers=headers,data=body,allow_redirects=False) as response:
             print(f"[PROXY] {request.method} {request.path_qs} -> {response.status}",flush=True)
             response_headers={k:v for k,v in response.headers.items() if k.lower() not in HOP|{"content-length"}}
+            if request.method=="GET" and request.path=="/" and initial_workflow and response.status==200:
+                page=await response.read(); marker=b"</body>"
+                workflow_path="workflows%2F"+initial_workflow.replace("%","%25").replace("/","%2F")
+                script=("<script>(async()=>{try{for(let i=0;i<600&&!(window.app&&window.graph&&typeof window.app.loadGraphData==='function');i++)await new Promise(r=>setTimeout(r,100));"
+                        "if(!(window.app&&window.graph))throw Error('ComfyUI app did not initialize');"
+                        f"let response=await fetch('/userdata/{workflow_path}',{{cache:'no-store'}});if(!response.ok)throw Error('workflow HTTP '+response.status);"
+                        "let data=await response.json();await window.app.loadGraphData(data);await new Promise(r=>setTimeout(r,500));"
+                        f"window.__COMFY_INITIAL_WORKFLOW_LOADED__={{name:{json.dumps(initial_workflow)},nodeCount:window.graph._nodes.length}};"
+                        f"document.title={json.dumps(initial_workflow)}+' - ComfyUI';console.info('[BOOTSTRAP] Initial workflow loaded',window.__COMFY_INITIAL_WORKFLOW_LOADED__);"
+                        "}catch(error){window.__COMFY_INITIAL_WORKFLOW_ERROR__=String(error);console.error('[BOOTSTRAP] Initial workflow failed',error)}})()</script>").encode()
+                page=page.replace(marker,script+marker,1) if marker in page else page+script
+                response_headers["Cache-Control"]="no-store"
+                return web.Response(body=page,status=response.status,headers=response_headers)
             downstream=web.StreamResponse(status=response.status,reason=response.reason,headers=response_headers); await downstream.prepare(request)
             async for chunk in response.content.iter_chunked(1024*1024): await downstream.write(chunk)
             await downstream.write_eof(); return downstream

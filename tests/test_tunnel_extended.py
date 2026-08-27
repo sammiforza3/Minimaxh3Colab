@@ -35,11 +35,28 @@ def test_password_proxy_validation_and_routes_tunnel_to_proxy(tmp_path,monkeypat
     calls=[]; monkeypatch.setattr(tunnel,"_port_open",lambda p:True)
     monkeypatch.setattr(tunnel.subprocess,"Popen",lambda args,**kwargs:(calls.append((args,kwargs)) or Process()))
     monkeypatch.setattr(tunnel,"start_cloudflare",lambda port,root,progress:(Process(),f"https://proxy-{port}.test"))
-    _,_,url=tunnel.start_password_protected_cloudflare(8188,tmp_path,"comfy","secret",proxy_port=9191)
+    verified=[]; monkeypatch.setattr(tunnel,"verify_public_comfy",lambda *a:verified.append(a))
+    _,_,url=tunnel.start_password_protected_cloudflare(8188,tmp_path,"comfy","secret",proxy_port=9191,initial_workflow="video.json")
     assert url=="https://proxy-9191.test"
     env=calls[0][1]["env"]
     assert env["COMFY_UPSTREAM_PORT"]=="8188" and env["COMFY_PROXY_PORT"]=="9191"
+    assert env["COMFY_INITIAL_WORKFLOW"]=="video.json"
     assert "secret" not in " ".join(calls[0][0])
+    assert verified and verified[0][:3]==("https://proxy-9191.test","comfy","secret")
+
+
+def test_public_comfy_verification_checks_real_api(monkeypatch):
+    responses={"/":SimpleNamespace(status_code=200,content=b"html",json=lambda:{}),
+               "/system_stats":SimpleNamespace(status_code=200,content=b"{}",json=lambda:{}),
+               "/object_info":SimpleNamespace(status_code=200,content=b"{}",json=lambda:{})}
+    monkeypatch.setattr(tunnel.requests,"get",lambda url,**kwargs:responses[next(path for path in responses if url.endswith(path))])
+    events=[]; tunnel.verify_public_comfy("https://example.test","u","p",events.append,attempts=1)
+    assert any("PASS" in event for event in events)
+
+
+def test_public_comfy_verification_fails_loudly(monkeypatch):
+    monkeypatch.setattr(tunnel.requests,"get",lambda *a,**k:SimpleNamespace(status_code=502,content=b"",json=lambda:{}))
+    with pytest.raises(BootstrapError,match="GUI path failed"): tunnel.verify_public_comfy("https://example.test","u","p",attempts=1)
 
 
 @pytest.mark.parametrize("email,token,message", [("bad","x","valid Google"),("a@b.com",None,"missing")])

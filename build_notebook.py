@@ -196,7 +196,9 @@ if use_password_protected_access:
     from bootstrap_core.tunnel import start_password_protected_cloudflare
     comfy_username="comfy"
     comfy_password=_secrets.token_urlsafe(24)
-    auth_proxy_process,tunnel_process,public_url=start_password_protected_cloudflare(settings.comfy_port,settings.runtime_root,comfy_username,comfy_password,live_log)
+    initial_workflow=Path(production_result["registered_workflow"]).name
+    live_log(f"[GUI] Initial workflow requested: {initial_workflow}")
+    auth_proxy_process,tunnel_process,public_url=start_password_protected_cloudflare(settings.comfy_port,settings.runtime_root,comfy_username,comfy_password,live_log,initial_workflow=initial_workflow)
 elif START_PUBLIC_TUNNEL:
     from bootstrap_core.tunnel import start_cloudflare
     tunnel_process,public_url=start_cloudflare(settings.comfy_port,settings.runtime_root,live_log)
@@ -211,12 +213,13 @@ if use_password_protected_access:
     print("[SECURITY] Credentials are temporary and expire with this Colab runtime")
     print("USERNAME:",comfy_username)
     print("PASSWORD:",comfy_password)
-    credential_box=f"""<div style='border:4px solid #f59e0b;background:#111827;color:white;padding:22px;border-radius:12px;font-family:monospace;font-size:18px;margin:18px 0'><div style='font-size:24px;font-weight:800;color:#fbbf24;margin-bottom:14px'>PRIVATE COMFYUI LOGIN</div><div>USERNAME: <strong style='color:#86efac'>{comfy_username}</strong></div><div>PASSWORD: <strong style='color:#86efac'>{comfy_password}</strong></div><div style='margin-top:12px;font-size:14px;color:#d1d5db'>Save these now. They remain valid only while this runtime and tunnel are alive.</div><a href='{public_url}' target='_blank' style='display:inline-block;margin-top:18px;padding:13px 22px;background:#16a34a;color:white;text-decoration:none;border-radius:8px;font-family:sans-serif;font-weight:800'>OPEN PASSWORD-PROTECTED COMFYUI</a></div>"""
+    cache_busted_url=public_url+f"/?session={_secrets.token_hex(8)}"
+    credential_box=f"""<div style='border:4px solid #f59e0b;background:#111827;color:white;padding:22px;border-radius:12px;font-family:monospace;font-size:18px;margin:18px 0'><div style='font-size:24px;font-weight:800;color:#fbbf24;margin-bottom:14px'>PRIVATE COMFYUI LOGIN</div><div style='color:#86efac;font-weight:800;margin-bottom:12px'>CONNECTION TEST PASSED: GUI + API REACHABLE</div><div>USERNAME: <strong style='color:#86efac'>{comfy_username}</strong></div><div>PASSWORD: <strong style='color:#86efac'>{comfy_password}</strong></div><div style='margin-top:12px;font-size:14px;color:#d1d5db'>Save these now. They remain valid only while this runtime and tunnel are alive.</div><a href='{cache_busted_url}' target='_blank' style='display:inline-block;margin-top:18px;padding:13px 22px;background:#16a34a;color:white;text-decoration:none;border-radius:8px;font-family:sans-serif;font-weight:800'>OPEN VERIFIED COMFYUI IN A NEW TAB</a></div>"""
     display(HTML(credential_box))
     if AUTO_OPEN_PRIVATE_COMFYUI:
         from google.colab import output
         import json as _json
-        popup_result=output.eval_js(f"window.open({_json.dumps(public_url)}, '_blank') !== null")
+        popup_result=output.eval_js(f"window.open({_json.dumps(cache_busted_url)}, '_blank') !== null")
         if not popup_result: print("[UI] Popup blocked; click the green button above")
 elif START_PUBLIC_TUNNEL:
     print("[SECURITY] PUBLIC Cloudflare tunnel enabled explicitly")
