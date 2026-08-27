@@ -32,7 +32,7 @@ def test_cloudflare_failure_reports(tmp_path,monkeypatch):
 
 def test_password_proxy_validation_and_routes_tunnel_to_proxy(tmp_path,monkeypatch):
     with pytest.raises(BootstrapError): tunnel.start_password_protected_cloudflare(8188,tmp_path,"","")
-    calls=[]; monkeypatch.setattr(tunnel,"_port_open",lambda p:True)
+    calls=[]; monkeypatch.setattr(tunnel,"_free_proxy_port",lambda p:p); monkeypatch.setattr(tunnel,"_port_open",lambda p:True)
     monkeypatch.setattr(tunnel.subprocess,"Popen",lambda args,**kwargs:(calls.append((args,kwargs)) or Process()))
     monkeypatch.setattr(tunnel,"start_cloudflare",lambda port,root,progress:(Process(),f"https://proxy-{port}.test"))
     verified=[]; monkeypatch.setattr(tunnel,"verify_public_comfy",lambda *a:verified.append(a))
@@ -43,6 +43,20 @@ def test_password_proxy_validation_and_routes_tunnel_to_proxy(tmp_path,monkeypat
     assert env["COMFY_INITIAL_WORKFLOW"]=="video.json"
     assert "secret" not in " ".join(calls[0][0])
     assert verified and verified[0][:3]==("https://proxy-9191.test","comfy","secret")
+
+
+def test_stale_proxy_port_is_not_reused(monkeypatch):
+    first=object()
+    class Socket:
+        def __init__(self): self.bound=None
+        def __enter__(self): return self
+        def __exit__(self,*a): pass
+        def bind(self,address):
+            if address[1]==8190: raise OSError("occupied")
+            self.bound=(address[0],54321 if address[1]==0 else address[1])
+        def getsockname(self): return self.bound
+    monkeypatch.setattr(tunnel.socket,"socket",Socket)
+    assert tunnel._free_proxy_port(8190)==54321
 
 
 def test_public_comfy_verification_checks_real_api(monkeypatch):

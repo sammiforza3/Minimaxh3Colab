@@ -37,6 +37,14 @@ def start_cloudflare(port: int, runtime_root: Path, progress=None):
 def _port_open(port):
     with socket.socket() as sock: return sock.connect_ex(("127.0.0.1",port))==0
 
+def _free_proxy_port(preferred):
+    """Avoid silently attaching a new tunnel to a stale proxy after cell reruns."""
+    with socket.socket() as sock:
+        try: sock.bind(("127.0.0.1",preferred)); return preferred
+        except OSError: pass
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0)); return sock.getsockname()[1]
+
 def verify_public_comfy(url: str, username: str, password: str, progress=None, attempts=12):
     """Prove that the authenticated public route reaches ComfyUI, not just the proxy."""
     progress=progress or (lambda message:None); auth=(username,password); last_error=None
@@ -60,13 +68,16 @@ def verify_public_comfy(url: str, username: str, password: str, progress=None, a
 def start_password_protected_cloudflare(comfy_port: int, runtime_root: Path, username: str, password: str, progress=None, proxy_port=8190,initial_workflow=None):
     progress=progress or (lambda message:None); runtime_root=Path(runtime_root); log_path=runtime_root/"logs"/"auth_proxy.log"; log_path.parent.mkdir(parents=True,exist_ok=True)
     if not username or not password: raise BootstrapError("Proxy username/password cannot be empty")
+    selected_proxy_port=_free_proxy_port(proxy_port)
+    if selected_proxy_port!=proxy_port: progress(f"[AUTH PROXY] Port {proxy_port} belongs to a previous process; using fresh port {selected_proxy_port}")
+    proxy_port=selected_proxy_port
     env=os.environ.copy(); env.update(COMFY_AUTH_USERNAME=username,COMFY_AUTH_PASSWORD=password,COMFY_AUTH_SESSION_TOKEN=secrets.token_urlsafe(32),COMFY_UPSTREAM_PORT=str(comfy_port),COMFY_PROXY_PORT=str(proxy_port),COMFY_INITIAL_WORKFLOW=str(initial_workflow or ""))
     proxy_script=Path(__file__).with_name("auth_proxy.py"); log=log_path.open("w",encoding="utf-8")
     proxy_process=subprocess.Popen([sys.executable,str(proxy_script)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
     progress(f"[AUTH PROXY] PID {proxy_process.pid}; listening only on 127.0.0.1:{proxy_port}")
     for second in range(30):
-        if _port_open(proxy_port): break
         if proxy_process.poll() is not None: break
+        if _port_open(proxy_port): break
         time.sleep(1)
     else: raise BootstrapError("Authenticated proxy did not become ready")
     if not _port_open(proxy_port):
