@@ -199,6 +199,5 @@ else:
 ''')]
 
 nb={"cells":cells,"metadata":{"accelerator":"GPU","colab":{"name":"Comfy Workflow Bootstrapper","provenance":[]},"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"},"language_info":{"name":"python","version":"3.x"}},"nbformat":4,"nbformat_minor":5}
-for name in ["Comfy_Workflow_Bootstrapper_Colab.ipynb","MiniMax_H3_ComfyUI_Workflow_Bootstrapper_Colab.ipynb"]:
-    Path(name).write_text(json.dumps(nb,ensure_ascii=False,indent=1),encoding="utf-8")
+Path("Comfy_Workflow_Bootstrapper_Colab.ipynb").write_text(json.dumps(nb,ensure_ascii=False,indent=1),encoding="utf-8")
 print("Generated sequential Colab notebook with",len(cells),"cells")
