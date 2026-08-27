@@ -71,13 +71,16 @@ async def proxy(request):
             if request.method=="GET" and request.path=="/" and initial_workflow and response.status==200:
                 page=await response.read(); marker=b"</body>"
                 workflow_path="workflows%2F"+initial_workflow.replace("%","%25").replace("/","%2F")
-                script=("<script>(async()=>{try{for(let i=0;i<600&&!(window.app&&window.graph&&typeof window.app.loadGraphData==='function');i++)await new Promise(r=>setTimeout(r,100));"
+                script=("<script>(async()=>{try{window.__COMFY_INITIAL_WORKFLOW_STATUS__='Waiting for ComfyUI frontend';"
+                        "for(let i=0;i<9000&&!(window.app&&window.graph&&typeof window.app.loadGraphData==='function');i++){if(i%50===0)console.info('[BOOTSTRAP] Waiting for slow ComfyUI frontend',i/10+'s');await new Promise(r=>setTimeout(r,100));}"
                         "if(!(window.app&&window.graph))throw Error('ComfyUI app did not initialize');"
+                        "window.__COMFY_INITIAL_WORKFLOW_STATUS__='Loading registered workflow';"
                         f"let response=await fetch('/userdata/{workflow_path}',{{cache:'no-store'}});if(!response.ok)throw Error('workflow HTTP '+response.status);"
                         "let data=await response.json();await window.app.loadGraphData(data);await new Promise(r=>setTimeout(r,500));"
                         f"window.__COMFY_INITIAL_WORKFLOW_LOADED__={{name:{json.dumps(initial_workflow)},nodeCount:window.graph._nodes.length}};"
+                        "window.__COMFY_INITIAL_WORKFLOW_STATUS__='Loaded';"
                         f"document.title={json.dumps(initial_workflow)}+' - ComfyUI';console.info('[BOOTSTRAP] Initial workflow loaded',window.__COMFY_INITIAL_WORKFLOW_LOADED__);"
-                        "}catch(error){window.__COMFY_INITIAL_WORKFLOW_ERROR__=String(error);console.error('[BOOTSTRAP] Initial workflow failed',error)}})()</script>").encode()
+                        "}catch(error){window.__COMFY_INITIAL_WORKFLOW_STATUS__='Failed';window.__COMFY_INITIAL_WORKFLOW_ERROR__=String(error);console.error('[BOOTSTRAP] Initial workflow failed',error)}})()</script>").encode()
                 page=page.replace(marker,script+marker,1) if marker in page else page+script
                 response_headers["Cache-Control"]="no-store"
                 return web.Response(body=page,status=response.status,headers=response_headers)
