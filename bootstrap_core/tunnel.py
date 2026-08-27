@@ -14,7 +14,21 @@ def start_cloudflare(port: int, runtime_root: Path, progress=None):
     progress(f"[TUNNEL] PID {process.pid}; waiting for public URL")
     for second in range(45):
         time.sleep(1); text=log_path.read_text(errors="replace"); match=re.search(r"https://[a-z0-9-]+\.trycloudflare\.com",text)
-        if match: progress(f"[TUNNEL] Public URL ready: {match.group(0)}"); return process,match.group(0)
+        if match:
+            url=match.group(0); progress(f"[TUNNEL] URL allocated: {url}; waiting for DNS and HTTPS readiness")
+            last_error=None
+            for readiness_second in range(60):
+                try:
+                    probe=requests.get(url,timeout=10,allow_redirects=False)
+                    if getattr(probe,"status_code",503)<500:
+                        progress(f"[TUNNEL] Public URL reachable after {readiness_second+1}s: {url}")
+                        return process,url
+                    last_error=f"HTTP {probe.status_code}"
+                except requests.RequestException as error: last_error=f"{type(error).__name__}: {error}"
+                if process.poll() is not None: break
+                if readiness_second==0 or (readiness_second+1)%5==0: progress(f"[TUNNEL] DNS/HTTPS not ready yet... {readiness_second+1}/60 seconds ({last_error})")
+                time.sleep(1)
+            raise BootstrapError(f"Cloudflare allocated {url}, but DNS/HTTPS never became reachable ({last_error})")
         if process.poll() is not None: break
         if (second+1)%5==0: progress(f"[TUNNEL] Still waiting... {second+1}/45 seconds")
     for line in log_path.read_text(errors="replace").splitlines()[-30:]: progress("[TUNNEL LOG] "+line)
