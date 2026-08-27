@@ -26,7 +26,7 @@ COPY_BUNDLED_WORKFLOWS = True
 START_PUBLIC_TUNNEL = False  # Keep False for private, Colab-authenticated access
 EMBED_COMFYUI_IN_NOTEBOOK = True
 AUTO_OPEN_PRIVATE_COMFYUI = True
-PRIVATE_NEW_TAB_WITH_NGROK_OAUTH = True
+PRIVATE_NEW_TAB_WITH_NGROK_OAUTH = False  # Requires NGROK_AUTHTOKEN; enable only for authenticated new-tab access
 NGROK_ALLOWED_EMAIL = ""  # Optional: leave empty to be asked in the final cell
 LOG_FILE = "/content/workflow_bootstrap.log"
 '''),
@@ -205,7 +205,8 @@ if START_PUBLIC_TUNNEL:
 else:
     from google.colab import output
     from IPython.display import HTML,IFrame,display
-    if PRIVATE_NEW_TAB_WITH_NGROK_OAUTH:
+    use_ngrok_oauth = PRIVATE_NEW_TAB_WITH_NGROK_OAUTH and mode=="PRODUCTION"
+    if use_ngrok_oauth:
         allowed_email=NGROK_ALLOWED_EMAIL.strip() or input("Google email allowed to access ComfyUI: ").strip()
         try:
             from google.colab import userdata
@@ -224,7 +225,8 @@ else:
             if not popup_result: print("[UI] Browser blocked the popup; click the green button")
     else:
         print("[SECURITY] Private inline mode: no external tunnel was created")
-        print("[SECURITY] A separate tab is unsupported by Colab; rendering authenticated iframe")
+        if mode=="TEST": print("[SECURITY] TEST always defaults to the private Colab iframe; no ngrok account/token is required")
+        print("[SECURITY] A separate private tab is unsupported by Colab browser authentication; rendering authenticated iframe")
         output.serve_kernel_port_as_iframe(settings.comfy_port,path="/",width="100%",height=900,cache_in_notebook=False)
 ''')]
 
