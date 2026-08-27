@@ -2,3 +2,4 @@ gradio>=5.0
 huggingface_hub>=0.27
 psutil>=5.9
 requests>=2.31
+aiohttp>=3.10

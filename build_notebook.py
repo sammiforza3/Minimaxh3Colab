@@ -24,6 +24,8 @@ PERSISTENT_DIR = DRIVE_PROJECT_DIR if USE_GOOGLE_DRIVE else "/content/bootstrap-
 RUNTIME_ROOT = "/content"
 COPY_BUNDLED_WORKFLOWS = True
 START_PUBLIC_TUNNEL = False  # Keep False for private, Colab-authenticated access
+USE_PASSWORD_PROTECTED_CLOUDFLARE = True
+PASSWORD_PROTECTED_ACCESS_MODES = {"TEST", "PRODUCTION"}
 EMBED_COMFYUI_IN_NOTEBOOK = True
 AUTO_OPEN_PRIVATE_COMFYUI = True
 PRIVATE_NEW_TAB_WITH_NGROK_OAUTH = False  # Requires NGROK_AUTHTOKEN; enable only for authenticated new-tab access
@@ -188,14 +190,35 @@ if production_result is None: raise RuntimeError("Complete TEST UI preparation o
 from bootstrap_core.comfy import start_comfy
 process=start_comfy(settings.comfy_dir,settings.comfy_port,True,settings.runtime_root/"logs"/"comfyui.log",live_log)
 public_url=None
-if START_PUBLIC_TUNNEL:
+use_password_protected_access = USE_PASSWORD_PROTECTED_CLOUDFLARE and mode in PASSWORD_PROTECTED_ACCESS_MODES
+if use_password_protected_access:
+    import secrets as _secrets
+    from bootstrap_core.tunnel import start_password_protected_cloudflare
+    comfy_username="comfy"
+    comfy_password=_secrets.token_urlsafe(24)
+    auth_proxy_process,tunnel_process,public_url=start_password_protected_cloudflare(settings.comfy_port,settings.runtime_root,comfy_username,comfy_password,live_log)
+elif START_PUBLIC_TUNNEL:
     from bootstrap_core.tunnel import start_cloudflare
     tunnel_process,public_url=start_cloudflare(settings.comfy_port,settings.runtime_root,live_log)
 print("\\nCOMFYUI READY\\n=============")
 print("Workflow registered:",production_result["registered_workflow"])
 print("Mode:",mode)
 if mode=="TEST": print("[TEST UI] Models were intentionally not downloaded; execution errors for missing model files are expected.")
-if START_PUBLIC_TUNNEL:
+if use_password_protected_access:
+    from IPython.display import HTML,display
+    print("[SECURITY] PASSWORD-PROTECTED Cloudflare access enabled")
+    print("[SECURITY] Active mode:",mode)
+    print("[SECURITY] Credentials are temporary and expire with this Colab runtime")
+    print("USERNAME:",comfy_username)
+    print("PASSWORD:",comfy_password)
+    credential_box=f"""<div style='border:4px solid #f59e0b;background:#111827;color:white;padding:22px;border-radius:12px;font-family:monospace;font-size:18px;margin:18px 0'><div style='font-size:24px;font-weight:800;color:#fbbf24;margin-bottom:14px'>PRIVATE COMFYUI LOGIN</div><div>USERNAME: <strong style='color:#86efac'>{comfy_username}</strong></div><div>PASSWORD: <strong style='color:#86efac'>{comfy_password}</strong></div><div style='margin-top:12px;font-size:14px;color:#d1d5db'>Save these now. They remain valid only while this runtime and tunnel are alive.</div><a href='{public_url}' target='_blank' style='display:inline-block;margin-top:18px;padding:13px 22px;background:#16a34a;color:white;text-decoration:none;border-radius:8px;font-family:sans-serif;font-weight:800'>OPEN PASSWORD-PROTECTED COMFYUI</a></div>"""
+    display(HTML(credential_box))
+    if AUTO_OPEN_PRIVATE_COMFYUI:
+        from google.colab import output
+        import json as _json
+        popup_result=output.eval_js(f"window.open({_json.dumps(public_url)}, '_blank') !== null")
+        if not popup_result: print("[UI] Popup blocked; click the green button above")
+elif START_PUBLIC_TUNNEL:
     print("[SECURITY] PUBLIC Cloudflare tunnel enabled explicitly")
     print("Open:",public_url)
     print("Warning: anyone with this URL may access the instance.")

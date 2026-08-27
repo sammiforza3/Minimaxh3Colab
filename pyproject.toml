@@ -7,7 +7,7 @@ name = "comfy-workflow-bootstrapper"
 version = "0.1.0"
 description = "Workflow-driven ComfyUI and MiniMax H3 bootstrapper"
 requires-python = ">=3.10"
-dependencies = ["gradio>=5.0", "huggingface_hub>=0.27", "psutil>=5.9", "requests>=2.31"]
+dependencies = ["gradio>=5.0", "huggingface_hub>=0.27", "psutil>=5.9", "requests>=2.31", "aiohttp>=3.10"]
 
 [tool.setuptools.packages.find]
 include = ["bootstrap_core*", "app*"]
