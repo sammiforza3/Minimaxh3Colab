@@ -26,7 +26,7 @@ async def login(request):
     if not (hmac.compare_digest(username,os.environ["COMFY_AUTH_USERNAME"]) and hmac.compare_digest(password,os.environ["COMFY_AUTH_PASSWORD"])):
         print("[AUTH] Failed login",flush=True); return login_page("Invalid username or password")
     print("[AUTH] Successful login; secure session cookie issued",flush=True)
-    response=web.HTTPFound("/"); response.set_cookie("comfy_session",os.environ["COMFY_AUTH_SESSION_TOKEN"],httponly=True,secure=True,samesite="Lax",path="/"); return response
+    response=web.HTTPFound("/"); response.set_cookie("comfy_session",os.environ["COMFY_AUTH_SESSION_TOKEN"],httponly=True,secure=True,samesite="Lax",path="/"); raise response
 
 async def pump(source,target):
     async for message in source:
@@ -62,10 +62,14 @@ async def proxy(request):
             async for chunk in response.content.iter_chunked(1024*1024): await downstream.write(chunk)
             await downstream.write_eof(); return downstream
 
-def main():
+def create_app():
     for key in ["COMFY_AUTH_USERNAME","COMFY_AUTH_PASSWORD","COMFY_AUTH_SESSION_TOKEN"]:
         if not os.environ.get(key): raise RuntimeError(f"Missing {key}")
     app=web.Application(client_max_size=1024**3); app.router.add_post("/__auth_login",login); app.router.add_route("*","/{path:.*}",proxy)
+    return app
+
+def main():
+    app=create_app()
     web.run_app(app,host="127.0.0.1",port=int(os.environ.get("COMFY_PROXY_PORT","8190")),print=None,access_log=None)
 
 if __name__=="__main__": main()
