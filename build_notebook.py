@@ -25,6 +25,9 @@ RUNTIME_ROOT = "/content"
 COPY_BUNDLED_WORKFLOWS = True
 START_PUBLIC_TUNNEL = False  # Keep False for private, Colab-authenticated access
 EMBED_COMFYUI_IN_NOTEBOOK = True
+AUTO_OPEN_PRIVATE_COMFYUI = True
+PRIVATE_NEW_TAB_WITH_NGROK_OAUTH = True
+NGROK_ALLOWED_EMAIL = ""  # Optional: leave empty to be asked in the final cell
 LOG_FILE = "/content/workflow_bootstrap.log"
 '''),
 code('''
@@ -96,12 +99,15 @@ production_signature=inspect.signature(BootstrapService.production)
 required_parameters={"progress","start_server"}
 missing_parameters=required_parameters-set(production_signature.parameters)
 print("[CODE] BootstrapService.production signature:",production_signature)
-if missing_parameters:
+missing_methods=[name for name in ["prepare_test_ui"] if not hasattr(BootstrapService,name)]
+if missing_parameters or missing_methods:
     raise RuntimeError(
-        "The repository checkout is older than this notebook. Missing production API: "
-        + ", ".join(sorted(missing_parameters))
+        "The GitHub repository checkout is older than this notebook. Missing API parameters: "
+        + (", ".join(sorted(missing_parameters)) or "none")
+        + "; missing methods: " + (", ".join(missing_methods) or "none")
         + ". Commit and push ALL project files, then restart the Colab runtime and rerun from cell 1."
     )
+print("[CODE] Required service methods present: production, prepare_test_ui")
 
 settings=Settings(Path(WORKFLOW_DIR),Path(PERSISTENT_DIR),Path(RUNTIME_ROOT),Path("/content/ComfyUI"),Path("/content/hf_cache"))
 service=BootstrapService(settings)
@@ -162,10 +168,13 @@ print("Report:",test_report_path)
 if not test_report["ready_for_production"]: raise RuntimeError("Safety test failed; production is blocked")
 '''),
 code('''
-#@title 8 — Production setup: install and download everything, but do NOT start ComfyUI yet
+#@title 8 — Prepare ComfyUI: model-free in TEST, full download in PRODUCTION
 production_result=None
 if mode=="TEST":
-    print("[TEST MODE] Safe validation complete. No large model weights were downloaded and ComfyUI will not be started.")
+    print("[TEST MODE] Safe validation complete. Preparing a model-free ComfyUI interface smoke test.")
+    production_result=service.prepare_test_ui(analysis,progress=live_log)
+    print("\\n[TEST UI READY TO START] No large model weights were downloaded.")
+    print("Run the final cell to open ComfyUI. The workflow may report missing models if executed; this is expected in TEST mode.")
 else:
     expensive=input(f"This will download approximately {plan.payload_bytes/1024**3:.1f} GB to /content. Type DOWNLOAD to proceed: ").strip()
     if expensive!="DOWNLOAD": raise RuntimeError("Production download cancelled")
@@ -174,8 +183,8 @@ else:
     print("ComfyUI has deliberately NOT been started yet. Run the final cell.")
 '''),
 code('''
-#@title 9 — Final step: start the real ComfyUI interface
-if mode!="PRODUCTION" or production_result is None: raise RuntimeError("Complete a PRODUCTION setup first")
+#@title 9 — Final step: start the real ComfyUI interface (TEST or PRODUCTION)
+if production_result is None: raise RuntimeError("Complete TEST UI preparation or PRODUCTION setup first")
 from bootstrap_core.comfy import start_comfy
 process=start_comfy(settings.comfy_dir,settings.comfy_port,True,settings.runtime_root/"logs"/"comfyui.log",live_log)
 public_url=None
@@ -184,6 +193,8 @@ if START_PUBLIC_TUNNEL:
     tunnel_process,public_url=start_cloudflare(settings.comfy_port,settings.runtime_root,live_log)
 print("\\nCOMFYUI READY\\n=============")
 print("Workflow registered:",production_result["registered_workflow"])
+print("Mode:",mode)
+if mode=="TEST": print("[TEST UI] Models were intentionally not downloaded; execution errors for missing model files are expected.")
 if START_PUBLIC_TUNNEL:
     print("[SECURITY] PUBLIC Cloudflare tunnel enabled explicitly")
     print("Open:",public_url)
@@ -192,10 +203,29 @@ if START_PUBLIC_TUNNEL:
     display(HTML(f"<div style='padding:14px 0'><a href='{public_url}' target='_blank' style='display:inline-block;padding:12px 20px;background:#dc2626;color:white;text-decoration:none;border-radius:8px;font-weight:700'>OPEN PUBLIC COMFYUI</a></div>"))
     if EMBED_COMFYUI_IN_NOTEBOOK: display(IFrame(src=public_url,width="100%",height=900))
 else:
-    print("[SECURITY] PRIVATE mode: no Cloudflare/ngrok tunnel was created")
-    print("[SECURITY] Access is proxied by the authenticated Colab kernel session")
     from google.colab import output
-    output.serve_kernel_port_as_iframe(settings.comfy_port,path="/",width="100%",height=900,cache_in_notebook=False)
+    from IPython.display import HTML,IFrame,display
+    if PRIVATE_NEW_TAB_WITH_NGROK_OAUTH:
+        allowed_email=NGROK_ALLOWED_EMAIL.strip() or input("Google email allowed to access ComfyUI: ").strip()
+        try:
+            from google.colab import userdata
+            ngrok_token=userdata.get("NGROK_AUTHTOKEN")
+        except Exception:
+            ngrok_token=None
+        if not ngrok_token: raise RuntimeError("Add NGROK_AUTHTOKEN to Colab Secrets and allow notebook access")
+        from bootstrap_core.tunnel import start_ngrok_google_oauth
+        ngrok_process,private_url=start_ngrok_google_oauth(settings.comfy_port,settings.runtime_root,allowed_email,ngrok_token,live_log)
+        print("[SECURITY] New-window endpoint protected by Google OAuth")
+        print("[SECURITY] Authorized account:",allowed_email)
+        display(HTML(f"<div style='padding:14px 0'><a href='{private_url}' target='_blank' style='display:inline-block;padding:12px 20px;background:#16a34a;color:white;text-decoration:none;border-radius:8px;font-weight:700'>OPEN PRIVATE COMFYUI — GOOGLE LOGIN REQUIRED</a></div>"))
+        if AUTO_OPEN_PRIVATE_COMFYUI:
+            import json as _json
+            popup_result=output.eval_js(f"window.open({_json.dumps(private_url)}, '_blank') !== null")
+            if not popup_result: print("[UI] Browser blocked the popup; click the green button")
+    else:
+        print("[SECURITY] Private inline mode: no external tunnel was created")
+        print("[SECURITY] A separate tab is unsupported by Colab; rendering authenticated iframe")
+        output.serve_kernel_port_as_iframe(settings.comfy_port,path="/",width="100%",height=900,cache_in_notebook=False)
 ''')]
 
 nb={"cells":cells,"metadata":{"accelerator":"GPU","colab":{"name":"Comfy Workflow Bootstrapper","provenance":[]},"kernelspec":{"display_name":"Python 3","language":"python","name":"python3"},"language_info":{"name":"python","version":"3.x"}},"nbformat":4,"nbformat_minor":5}

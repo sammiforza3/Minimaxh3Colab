@@ -98,3 +98,17 @@ class BootstrapService:
             progress("[SERVER] Starting ComfyUI and waiting for health check"); process=start_comfy(self.settings.comfy_dir,self.settings.comfy_port,True,self.settings.runtime_root/"logs"/"comfyui.log",progress); progress("[RESULT] COMFYUI READY")
         else: progress("[RESULT] SETUP COMPLETE; ComfyUI has not been started yet")
         return {"commit":commit,"lockfile":str(lock_path),"registered_workflow":str(workflow_target),"url":f"http://127.0.0.1:{self.settings.comfy_port}","process":process}
+
+    def prepare_test_ui(self,analysis,progress=None):
+        """Prepare a model-free ComfyUI UI smoke test; never download model weights."""
+        progress=progress or (lambda message:None)
+        if analysis.workflow.sha256 not in self.tested_hashes: raise ValueError("Run the safety test successfully before the UI smoke test")
+        progress("[TEST UI] Preparing ComfyUI code only; model downloads remain disabled")
+        progress("[TEST UI] Cloning/updating ComfyUI and installing its Python requirements")
+        commit=install_comfy(self.settings.comfy_dir,self.settings.comfy_ref,progress)
+        workflow_target=self.settings.comfy_dir/"user"/"default"/"workflows"/analysis.workflow.filename
+        workflow_target.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(analysis.workflow.path,workflow_target)
+        progress(f"[TEST UI] Workflow registered at {workflow_target}")
+        progress("[TEST UI] No model weights and no Hugging Face model payload were downloaded")
+        progress("[TEST UI] Setup complete; run the final notebook cell to start the interface")
+        return {"commit":commit,"lockfile":None,"registered_workflow":str(workflow_target),"url":f"http://127.0.0.1:{self.settings.comfy_port}","process":None,"test_ui":True}
