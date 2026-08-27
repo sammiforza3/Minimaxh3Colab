@@ -1,10 +1,14 @@
 """Small Basic-Auth reverse proxy for ComfyUI HTTP and WebSocket traffic."""
-import asyncio,base64,hmac,os
+import asyncio,base64,hmac,html,os
 from aiohttp import ClientSession,ClientTimeout,WSMsgType,web
 
 HOP={"connection","keep-alive","proxy-authenticate","proxy-authorization","te","trailers","transfer-encoding","upgrade"}
 
 def authorized(request):
+    session=request.cookies.get("comfy_session","")
+    expected_session=os.environ.get("COMFY_AUTH_SESSION_TOKEN","")
+    if session and expected_session and hmac.compare_digest(session,expected_session): return True
+    # Retain Basic parsing only for API clients; browsers use the cookie login.
     header=request.headers.get("Authorization","")
     if not header.startswith("Basic "): return False
     try: decoded=base64.b64decode(header[6:],validate=True).decode("utf-8")
@@ -12,8 +16,15 @@ def authorized(request):
     expected=os.environ["COMFY_AUTH_USERNAME"]+":"+os.environ["COMFY_AUTH_PASSWORD"]
     return hmac.compare_digest(decoded,expected)
 
-def challenge():
-    return web.Response(status=401,text="Authentication required",headers={"WWW-Authenticate":'Basic realm="Private ComfyUI", charset="UTF-8"',"Cache-Control":"no-store"})
+def login_page(error=""):
+    error_html=f"<p style='color:#fca5a5;font-weight:700'>{html.escape(error)}</p>" if error else ""
+    body=f"""<!doctype html><html><head><meta charset='utf-8'><title>Private ComfyUI Login</title></head><body style='margin:0;background:#111827;color:white;font-family:system-ui;display:grid;place-items:center;min-height:100vh'><form method='post' action='/__auth_login' style='width:min(420px,90vw);background:#1f2937;padding:32px;border:3px solid #f59e0b;border-radius:16px'><h1 style='color:#fbbf24'>Private ComfyUI</h1>{error_html}<label>Username<input name='username' autocomplete='username' autofocus style='box-sizing:border-box;width:100%;padding:12px;margin:8px 0 18px'></label><label>Password<input name='password' type='password' autocomplete='current-password' style='box-sizing:border-box;width:100%;padding:12px;margin:8px 0 22px'></label><button type='submit' style='width:100%;padding:13px;background:#16a34a;color:white;border:0;border-radius:8px;font-weight:800'>SIGN IN</button></form></body></html>"""
+    return web.Response(text=body,content_type="text/html",headers={"Cache-Control":"no-store"})
+
+async def login(request):
+    data=await request.post(); username=str(data.get("username","")); password=str(data.get("password",""))
+    if not (hmac.compare_digest(username,os.environ["COMFY_AUTH_USERNAME"]) and hmac.compare_digest(password,os.environ["COMFY_AUTH_PASSWORD"])): return login_page("Invalid username or password")
+    response=web.HTTPFound("/"); response.set_cookie("comfy_session",os.environ["COMFY_AUTH_SESSION_TOKEN"],httponly=True,secure=True,samesite="Lax",path="/"); return response
 
 async def pump(source,target):
     async for message in source:
@@ -24,7 +35,7 @@ async def pump(source,target):
         elif message.type in {WSMsgType.CLOSE,WSMsgType.CLOSED,WSMsgType.ERROR}: break
 
 async def proxy(request):
-    if not authorized(request): return challenge()
+    if not authorized(request): return login_page()
     upstream=f"http://127.0.0.1:{os.environ.get('COMFY_UPSTREAM_PORT','8188')}{request.rel_url}"
     headers={k:v for k,v in request.headers.items() if k.lower() not in HOP|{"host","authorization","content-length"}}
     timeout=ClientTimeout(total=None,sock_connect=30,sock_read=None)
@@ -44,9 +55,9 @@ async def proxy(request):
             await downstream.write_eof(); return downstream
 
 def main():
-    for key in ["COMFY_AUTH_USERNAME","COMFY_AUTH_PASSWORD"]:
+    for key in ["COMFY_AUTH_USERNAME","COMFY_AUTH_PASSWORD","COMFY_AUTH_SESSION_TOKEN"]:
         if not os.environ.get(key): raise RuntimeError(f"Missing {key}")
-    app=web.Application(client_max_size=1024**3); app.router.add_route("*","/{path:.*}",proxy)
+    app=web.Application(client_max_size=1024**3); app.router.add_post("/__auth_login",login); app.router.add_route("*","/{path:.*}",proxy)
     web.run_app(app,host="127.0.0.1",port=int(os.environ.get("COMFY_PROXY_PORT","8190")),print=None,access_log=None)
 
 if __name__=="__main__": main()
