@@ -1,0 +1,9 @@
+class BootstrapError(RuntimeError): pass
+class WorkflowError(BootstrapError): pass
+class ResolutionError(BootstrapError): pass
+class DownloadError(BootstrapError): pass
+class AuthenticationError(DownloadError): pass
+class NotFoundError(DownloadError): pass
+class LargeDownloadBlocked(DownloadError): pass
+class DiskPreflightError(BootstrapError): pass
+class StateError(BootstrapError): pass
